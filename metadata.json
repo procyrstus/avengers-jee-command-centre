@@ -1,0 +1,6 @@
+{
+  "name": "Stark Prep — JEE Main Command Center",
+  "description": "Marvel-inspired JEE Main study workspace with preset countdown schedule, revision planner, focus timer, complete chapter PYQ tracker, doubt log, mock test analytics, and built-in lo-fi study radio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,387 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll(['ownerId', 'targetSession', 'targetDate', 'dailyGoalHours', 'totalStudyMinutes', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'displayAlias', 'targetSession', 'targetDate', 'dailyGoalHours', 'totalStudyMinutes', 'updatedAt',
+          'uid', 'displayName', 'preparationTarget', 'subjects', 'targetExamYear',
+          'membershipNumber', 'clearanceLevel', 'membershipStatus', 'joinedAt', 'onboardingCompleted'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && (!('displayAlias' in data) || (data.displayAlias is string && data.displayAlias.size() >= 1 && data.displayAlias.size() <= 60))
+        && data.targetSession in ['Session 1', 'Session 2', 'Custom']
+        && isDateString(data.targetDate)
+        && data.dailyGoalHours is number && data.dailyGoalHours >= 1 && data.dailyGoalHours <= 18
+        && data.totalStudyMinutes is number && data.totalStudyMinutes >= 0 && data.totalStudyMinutes <= 1000000
+        && (!('uid' in data) || (data.uid is string && data.uid == userId && data.uid == request.auth.uid))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60))
+        && (!('preparationTarget' in data) || data.preparationTarget in ['JEE Main', 'JEE Advanced', 'Both', 'Other'])
+        && (!('subjects' in data) || (
+          data.subjects is list
+          && data.subjects.size() >= 1
+          && data.subjects.size() <= 3
+          && data.subjects.hasOnly(['Physics', 'Chemistry', 'Mathematics'])
+          && data.subjects[0] is string
+          && (data.subjects.size() < 2 || data.subjects[1] is string)
+          && (data.subjects.size() < 3 || data.subjects[2] is string)
+        ))
+        && (!('targetExamYear' in data) || (data.targetExamYear is number && data.targetExamYear >= 2025 && data.targetExamYear <= 2035))
+        && (!('membershipNumber' in data) || (data.membershipNumber is string && data.membershipNumber.matches('^AVI-\\d{4}-[A-Z0-9]{6}$')))
+        && (!('clearanceLevel' in data) || (data.clearanceLevel is number && data.clearanceLevel >= 1 && data.clearanceLevel <= 5))
+        && (!('membershipStatus' in data) || data.membershipStatus == 'ACTIVE')
+        && (!('joinedAt' in data) || data.joinedAt is timestamp)
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTodo(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'subject', 'priority', 'dueDate', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'subject', 'priority', 'dueDate', 'completed', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.subject in ['Physics', 'Chemistry', 'Mathematics', 'General']
+        && data.priority in ['High', 'Medium', 'Low']
+        && isDateString(data.dueDate)
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidScheduleCheck(data, userId, checkId) {
+      return data.keys().hasAll(['ownerId', 'taskKey', 'completed', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'taskKey', 'completed', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.taskKey is string && data.taskKey == checkId && isValidId(data.taskKey) && data.taskKey.size() <= 100
+        && data.completed is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidScheduleItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'date', 'title', 'subject', 'type', 'duration', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'date', 'title', 'subject', 'type', 'duration', 'completed', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isDateString(data.date)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.subject in ['Physics', 'Chemistry', 'Mathematics', 'General']
+        && data.type in ['Concept', 'Revision', 'PYQ', 'Mock', 'Analysis']
+        && data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 30
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRevision(data, userId) {
+      return data.keys().hasAll(['ownerId', 'chapterId', 'chapterName', 'subject', 'round', 'nextDueDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'chapterId', 'chapterName', 'subject', 'round', 'nextDueDate', 'lastReviewedDate', 'notes', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.chapterId is string && isValidId(data.chapterId) && data.chapterId.size() <= 80
+        && data.chapterName is string && data.chapterName.size() >= 1 && data.chapterName.size() <= 120
+        && data.subject in ['Physics', 'Chemistry', 'Mathematics']
+        && data.round is number && data.round >= 1 && data.round <= 10
+        && isDateString(data.nextDueDate)
+        && (!('lastReviewedDate' in data) || data.lastReviewedDate == '' || isDateString(data.lastReviewedDate))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.status in ['Due', 'Scheduled', 'Mastered']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPyqProgress(data, userId, chapterId) {
+      return data.keys().hasAll(['ownerId', 'chapterId', 'solvedCount', 'completed', 'confidence', 'yearsDone', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'chapterId', 'solvedCount', 'targetCount', 'completed', 'confidence', 'yearsDone', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.chapterId is string && data.chapterId == chapterId && isValidId(data.chapterId) && data.chapterId.size() <= 80
+        && data.solvedCount is number && data.solvedCount >= 0 && data.solvedCount <= 2000
+        && (!('targetCount' in data) || (data.targetCount is number && data.targetCount >= 0 && data.targetCount <= 2000))
+        && data.completed is bool
+        && data.confidence in ['Not Started', 'In Progress', 'Strong', 'Needs Revision']
+        && data.yearsDone is list && data.yearsDone.size() <= 8
+        && data.yearsDone.hasOnly(['2020', '2021', '2022', '2023', '2024', '2025', '2026', '2027'])
+        && (data.yearsDone.size() == 0 || (data.yearsDone[0] is string && data.yearsDone[0].size() <= 10))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDoubt(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'subject', 'chapter', 'question', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'subject', 'chapter', 'source', 'question', 'solution', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.subject in ['Physics', 'Chemistry', 'Mathematics']
+        && data.chapter is string && data.chapter.size() >= 1 && data.chapter.size() <= 120
+        && (!('source' in data) || (data.source is string && data.source.size() <= 100))
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 2000
+        && (!('solution' in data) || (data.solution is string && data.solution.size() <= 2000))
+        && data.priority in ['High', 'Normal']
+        && data.status in ['Open', 'Resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidMockTest(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'date', 'physics', 'chemistry', 'math', 'total', 'correct', 'incorrect', 'unattempted', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'date', 'platform', 'physics', 'chemistry', 'math', 'total', 'correct', 'incorrect', 'unattempted', 'percentile', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isDateString(data.date)
+        && (!('platform' in data) || (data.platform is string && data.platform.size() <= 80))
+        && data.physics is number && data.physics >= -25 && data.physics <= 100
+        && data.chemistry is number && data.chemistry >= -25 && data.chemistry <= 100
+        && data.math is number && data.math >= -25 && data.math <= 100
+        && data.total is number && data.total >= -75 && data.total <= 300
+        && data.correct is number && data.correct >= 0 && data.correct <= 90
+        && data.incorrect is number && data.incorrect >= 0 && data.incorrect <= 90
+        && data.unattempted is number && data.unattempted >= 0 && data.unattempted <= 90
+        && (!('percentile' in data) || (data.percentile is number && data.percentile >= 0 && data.percentile <= 100))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidStudySession(data, userId) {
+      return data.keys().hasAll(['ownerId', 'subject', 'durationMinutes', 'mode', 'completedAt'])
+        && data.keys().hasOnly(['ownerId', 'subject', 'durationMinutes', 'mode', 'completedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.subject in ['Physics', 'Chemistry', 'Mathematics', 'General']
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 600
+        && data.mode is string && data.mode.size() >= 1 && data.mode.size() <= 40
+        && data.completedAt == request.time;
+    }
+
+    function isValidCustomFormula(data, userId) {
+      return data.keys().hasAll(['ownerId', 'subject', 'chapter', 'title', 'expression', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'subject', 'chapter', 'title', 'expression', 'note', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.subject in ['Physics', 'Chemistry', 'Mathematics']
+        && data.chapter is string && data.chapter.size() >= 1 && data.chapter.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.expression is string && data.expression.size() >= 1 && data.expression.size() <= 400
+        && (!('note' in data) || (data.note is string && data.note.size() <= 600))
+        && data.createdAt == request.time;
+    }
+
+    function isValidPhotoDataUrl(val) {
+      return val is string
+        && val.size() >= 24
+        && val.size() <= 180000
+        && val.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    function isValidJournalEntry(data, userId, entryDate) {
+      return data.keys().hasAll(['ownerId', 'entryDate', 'academic', 'beyondBooks', 'thoughts', 'highlight', 'messageToTomorrow', 'mood', 'photos', 'wordCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'entryDate', 'academic', 'beyondBooks', 'thoughts', 'highlight', 'messageToTomorrow', 'mood', 'photos', 'wordCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isDateString(entryDate)
+        && data.entryDate is string && data.entryDate == entryDate
+        && data.academic is string && data.academic.size() <= 10000
+        && data.beyondBooks is string && data.beyondBooks.size() <= 10000
+        && data.thoughts is string && data.thoughts.size() <= 10000
+        && data.highlight is string && data.highlight.size() <= 500
+        && data.messageToTomorrow is string && data.messageToTomorrow.size() <= 1000
+        && data.mood in ['', 'happy', 'excited', 'peaceful', 'motivated', 'neutral', 'tired', 'stressed', 'sad']
+        && data.photos is list && data.photos.size() <= 3
+        && (data.photos.size() < 1 || isValidPhotoDataUrl(data.photos[0]))
+        && (data.photos.size() < 2 || isValidPhotoDataUrl(data.photos[1]))
+        && (data.photos.size() < 3 || isValidPhotoDataUrl(data.photos[2]))
+        && data.wordCount is number && data.wordCount >= 0 && data.wordCount <= 50000
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // ---- User Root Settings ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserSettings(incoming(), userId);
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserSettings(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && (!('membershipNumber' in existing()) || incoming().membershipNumber == existing().membershipNumber)
+        && (
+          (!('joinedAt' in existing()) && (!('joinedAt' in incoming()) || incoming().joinedAt == request.time))
+          || ('joinedAt' in existing() && incoming().joinedAt == existing().joinedAt)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayAlias', 'targetSession', 'targetDate', 'dailyGoalHours', 'totalStudyMinutes', 'updatedAt',
+          'uid', 'displayName', 'preparationTarget', 'subjects', 'targetExamYear',
+          'membershipNumber', 'clearanceLevel', 'membershipStatus', 'joinedAt', 'onboardingCompleted'
+        ]);
+      allow delete: if false;
+
+      // ---- Daily Todos ----
+      match /todos/{todoId} {
+        allow get: if isValidId(userId) && isValidId(todoId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(todoId) && isOwner(userId)
+          && isValidTodo(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(todoId) && isOwner(userId)
+          && isValidTodo(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'priority', 'dueDate', 'completed', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(todoId) && isOwner(userId);
+      }
+
+      // ---- Legacy Preset Schedule Checks ----
+      match /scheduleChecks/{checkId} {
+        allow get: if isValidId(userId) && isValidId(checkId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(checkId) && isOwner(userId)
+          && isValidScheduleCheck(incoming(), userId, checkId);
+        allow update: if isValidId(userId) && isValidId(checkId) && isOwner(userId)
+          && isValidScheduleCheck(incoming(), userId, checkId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().taskKey == existing().taskKey
+          && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(checkId) && isOwner(userId);
+      }
+
+      // ---- Custom User Study Schedule Items ----
+      match /scheduleItems/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidScheduleItem(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(itemId) && isOwner(userId)
+          && isValidScheduleItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'title', 'subject', 'type', 'duration', 'completed', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+
+      // ---- Spaced Repetition Revisions ----
+      match /revisions/{revisionId} {
+        allow get: if isValidId(userId) && isValidId(revisionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(revisionId) && isOwner(userId)
+          && isValidRevision(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(revisionId) && isOwner(userId)
+          && isValidRevision(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().chapterId == existing().chapterId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['chapterName', 'subject', 'round', 'nextDueDate', 'lastReviewedDate', 'notes', 'status', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(revisionId) && isOwner(userId);
+      }
+
+      // ---- PYQ Chapter Progress ----
+      match /pyqChapters/{chapterId} {
+        allow get: if isValidId(userId) && isValidId(chapterId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(chapterId) && isOwner(userId)
+          && isValidPyqProgress(incoming(), userId, chapterId);
+        allow update: if isValidId(userId) && isValidId(chapterId) && isOwner(userId)
+          && isValidPyqProgress(incoming(), userId, chapterId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().chapterId == existing().chapterId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['solvedCount', 'targetCount', 'completed', 'confidence', 'yearsDone', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(chapterId) && isOwner(userId);
+      }
+
+      // ---- Doubt Notebook ----
+      match /doubts/{doubtId} {
+        allow get: if isValidId(userId) && isValidId(doubtId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(doubtId) && isOwner(userId)
+          && isValidDoubt(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(doubtId) && isOwner(userId)
+          && isValidDoubt(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'chapter', 'source', 'question', 'solution', 'priority', 'status', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(doubtId) && isOwner(userId);
+      }
+
+      // ---- Mock Test Analytics ----
+      match /mockTests/{testId} {
+        allow get: if isValidId(userId) && isValidId(testId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(testId) && isOwner(userId)
+          && isValidMockTest(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(testId) && isOwner(userId)
+          && isValidMockTest(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'date', 'platform', 'physics', 'chemistry', 'math', 'total', 'correct', 'incorrect', 'unattempted', 'percentile', 'notes', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(testId) && isOwner(userId);
+      }
+
+      // ---- Focus Study Sessions ----
+      match /studySessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(sessionId) && isOwner(userId)
+          && isValidStudySession(incoming(), userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+      }
+
+      // ---- Custom Formulas ----
+      match /customFormulas/{formulaId} {
+        allow get: if isValidId(userId) && isValidId(formulaId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(formulaId) && isOwner(userId)
+          && isValidCustomFormula(incoming(), userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(formulaId) && isOwner(userId);
+      }
+
+      // ---- Loki — The Chronicles Daily Journal ----
+      match /journalEntries/{entryDate} {
+        allow get: if isValidId(userId) && isDateString(entryDate) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isDateString(entryDate) && isOwner(userId)
+          && isValidJournalEntry(incoming(), userId, entryDate)
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isDateString(entryDate) && isOwner(userId)
+          && isValidJournalEntry(incoming(), userId, entryDate)
+          && incoming().ownerId == existing().ownerId
+          && incoming().entryDate == existing().entryDate
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['academic', 'beyondBooks', 'thoughts', 'highlight', 'messageToTomorrow', 'mood', 'photos', 'wordCount', 'updatedAt']);
+        allow delete: if isValidId(userId) && isDateString(entryDate) && isOwner(userId);
+      }
+    }
+  }
+}
